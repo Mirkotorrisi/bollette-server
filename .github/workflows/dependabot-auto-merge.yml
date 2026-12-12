@@ -1,43 +1,108 @@
+# Dependabot auto-merge — default dello stack personale (skill /dependabot, ~/.claude/skills/dependabot).
+#
+# Fa il merge (squash) delle PR di Dependabot appena tutti gli ALTRI check della PR sono verdi:
+#   - minor e patch di librerie (npm, pip, uv, ...): sempre;
+#   - major: solo per github-actions, oppure per tutto se AUTO_MERGE_MAJOR è "true";
+#   - immagini base docker (docker, docker-compose): mai da soli, anche se "minor"
+#     (python:3.11 -> 3.13 è un cambio di runtime, non di libreria).
+# Le PR non mergiate ricevono l'etichetta `needs-review`: le revisiona il task cloud settimanale
+# di Claude ("Review settimanale PR Dependabot", martedì 08:00), che le mergia solo se sicure
+# o lascia un commento con i rischi. In mancanza del task, sono PR da guardare a mano.
+#
+# Nota: un merge fatto con il GITHUB_TOKEN non fa partire i workflow `on: push` (es. un deploy).
+# Se il repo ne ha, crea un fine-grained PAT (Contents + Pull requests: write, solo questo repo)
+# e salvalo come *Dependabot secret* AUTOMERGE_TOKEN (Settings → Secrets and variables → Dependabot):
+# il workflow lo usa al posto del GITHUB_TOKEN e il merge è attribuito a te.
 name: Dependabot auto-merge
 
-# Minor e patch (non docker): approva e abilita l'auto-merge, che scatta quando la CI passa.
-# Major e immagini docker: etichetta "needs-review" e lascia alla review settimanale di Claude.
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: write
   pull-requests: write
+  issues: write
+
+env:
+  AUTO_MERGE_MAJOR: "false"
+  REVIEW_LABEL: needs-review
 
 jobs:
-  automerge:
-    name: Dependabot auto-merge
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository_owner == 'Mirkotorrisi'
+  dependabot-auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - name: Leggi i metadati di Dependabot
+      - name: Read update metadata
         id: meta
         uses: dependabot/fetch-metadata@v2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Minor/patch → approva e abilita auto-merge
-        if: >-
-          steps.meta.outputs.package-ecosystem != 'docker' &&
-          (steps.meta.outputs.update-type == 'version-update:semver-minor' ||
-           steps.meta.outputs.update-type == 'version-update:semver-patch')
+      - name: Decide
+        id: decide
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
         run: |
-          gh pr review --approve "$PR_URL" --body "Aggiornamento ${{ steps.meta.outputs.update-type }}: approvato automaticamente, merge al passaggio della CI."
-          # --auto attende i check richiesti dalla branch protection; se sono già tutti verdi GitHub rifiuta --auto, quindi si fa il merge diretto.
-          gh pr merge --auto --squash "$PR_URL" || { gh pr checks "$PR_URL" --required && gh pr merge --squash "$PR_URL"; }
+          merge=false
+          case "$ECOSYSTEM" in
+            docker|docker-compose|docker_compose) merge=false ;;
+            *)
+              case "$UPDATE_TYPE" in
+                version-update:semver-minor|version-update:semver-patch) merge=true ;;
+                version-update:semver-major)
+                  case "$ECOSYSTEM" in github_actions|github-actions) merge=true ;; esac
+                  [ "$AUTO_MERGE_MAJOR" = "true" ] && merge=true
+                  ;;
+              esac
+              ;;
+          esac
+          echo "update-type=$UPDATE_TYPE ecosystem=$ECOSYSTEM merge=$merge"
+          echo "merge=$merge" >> "$GITHUB_OUTPUT"
 
-      - name: Major o immagine docker → etichetta per la review settimanale
-        if: >-
-          steps.meta.outputs.package-ecosystem == 'docker' ||
-          steps.meta.outputs.update-type == 'version-update:semver-major'
+      # Niente merge automatico: etichetta per la review settimanale (o manuale).
+      - name: Label for review
+        if: steps.decide.outputs.merge != 'true'
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr edit "$PR_URL" --add-label "needs-review"
+          PR: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh label create "$REVIEW_LABEL" --repo "$REPO" --color D93F0B \
+            --description "Major o immagine docker: review settimanale di Claude o manuale" --force >/dev/null 2>&1 || true
+          gh pr edit "$PR" --add-label "$REVIEW_LABEL"
+
+      # Aspetta gli altri check della PR (CI, deploy preview...). Il proprio job è escluso per nome.
+      # Senza altri check (repo senza CI) il merge è immediato. Un check rosso = niente merge.
+      - name: Wait for the other checks
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+          SELF: ${{ github.job }}
+        run: |
+          for i in $(seq 1 80); do
+            json=$(gh pr checks "$PR" --json name,bucket 2>/dev/null || true)
+            [ -n "$json" ] || json='[]'
+            failed=$(jq -r --arg self "$SELF" '[.[] | select(.name != $self and (.bucket == "fail" or .bucket == "cancel"))] | length' <<<"$json")
+            pending=$(jq -r --arg self "$SELF" '[.[] | select(.name != $self and .bucket == "pending")] | length' <<<"$json")
+            if [ "$failed" != "0" ]; then
+              echo "::error::$failed check(s) failed: not merging"; exit 1
+            fi
+            if [ "$pending" = "0" ]; then
+              echo "All other checks are done"; exit 0
+            fi
+            echo "$pending check(s) still pending, waiting..."; sleep 30
+          done
+          echo "::error::checks still pending after 40 minutes: not merging"; exit 1
+
+      # --auto serve se la branch protection ha ancora check richiesti in sospeso; se la PR è già
+      # mergiabile GitHub lo rifiuta ("clean status") e si fa il merge diretto.
+      - name: Merge
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --squash --auto "$PR" || gh pr merge --squash "$PR"
