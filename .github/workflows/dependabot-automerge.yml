@@ -1,0 +1,43 @@
+name: Dependabot auto-merge
+
+# Minor e patch (non docker): approva e abilita l'auto-merge, che scatta quando la CI passa.
+# Major e immagini docker: etichetta "needs-review" e lascia alla review settimanale di Claude.
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    name: Dependabot auto-merge
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository_owner == 'Mirkotorrisi'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Leggi i metadati di Dependabot
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Minor/patch → approva e abilita auto-merge
+        if: >-
+          steps.meta.outputs.package-ecosystem != 'docker' &&
+          (steps.meta.outputs.update-type == 'version-update:semver-minor' ||
+           steps.meta.outputs.update-type == 'version-update:semver-patch')
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr review --approve "$PR_URL" --body "Aggiornamento ${{ steps.meta.outputs.update-type }}: approvato automaticamente, merge al passaggio della CI."
+          # --auto attende i check richiesti dalla branch protection; se sono già tutti verdi GitHub rifiuta --auto, quindi si fa il merge diretto.
+          gh pr merge --auto --squash "$PR_URL" || { gh pr checks "$PR_URL" --required && gh pr merge --squash "$PR_URL"; }
+
+      - name: Major o immagine docker → etichetta per la review settimanale
+        if: >-
+          steps.meta.outputs.package-ecosystem == 'docker' ||
+          steps.meta.outputs.update-type == 'version-update:semver-major'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh pr edit "$PR_URL" --add-label "needs-review"

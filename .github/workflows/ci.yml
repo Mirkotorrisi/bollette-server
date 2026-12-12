@@ -1,0 +1,25 @@
+name: CI
+
+# I test del progetto chiamano API esterne, MySQL e Redis: non girano in CI.
+# Qui si verifica che le dipendenze si installino e che il codice sia sintatticamente valido.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 16
+          cache: npm
+      - run: npm ci
+      - name: Controllo sintassi
+        run: |
+          node --check api.js
+          for f in routes/*.js middlewares/*.js config/*.js; do [ -f "$f" ] && node --check "$f"; done
+          node -e "require('express'); require('mysql'); require('redis'); require('jsonwebtoken'); require('bcrypt'); console.log('ok')"
