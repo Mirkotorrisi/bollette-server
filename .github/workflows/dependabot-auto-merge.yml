@@ -74,10 +74,24 @@ jobs:
             --description "Major o immagine docker: review settimanale di Claude o manuale" --force >/dev/null 2>&1 || true
           gh pr edit "$PR" --add-label "$REVIEW_LABEL"
 
-      # Aspetta gli altri check della PR (CI, deploy preview...). Il proprio job è escluso per nome.
-      # Senza altri check (repo senza CI) il merge è immediato. Un check rosso = niente merge.
-      - name: Wait for the other checks
+      # 1) Branch protection con check richiesti: --auto accoda il merge e il job finisce subito
+      #    (zero minuti sprecati in attesa). GitHub lo rifiuta se non c'è protection o se la PR
+      #    è già tutta verde: in quel caso si passa al punto 2.
+      - name: Enable auto-merge
+        id: auto
         if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: |
+          if gh pr merge --squash --auto "$PR"; then echo "queued=true" >> "$GITHUB_OUTPUT"
+          else echo "queued=false" >> "$GITHUB_OUTPUT"; fi
+
+      # 2) Senza protection: aspetta gli altri check della PR (CI, deploy preview...), poi merge
+      #    diretto. Il proprio job è escluso per nome. Senza altri check il merge è immediato.
+      #    Un check rosso = niente merge.
+      - name: Wait for the other checks
+        if: steps.decide.outputs.merge == 'true' && steps.auto.outputs.queued != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
@@ -98,11 +112,9 @@ jobs:
           done
           echo "::error::checks still pending after 40 minutes: not merging"; exit 1
 
-      # --auto serve se la branch protection ha ancora check richiesti in sospeso; se la PR è già
-      # mergiabile GitHub lo rifiuta ("clean status") e si fa il merge diretto.
       - name: Merge
-        if: steps.decide.outputs.merge == 'true'
+        if: steps.decide.outputs.merge == 'true' && steps.auto.outputs.queued != 'true'
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --squash --auto "$PR" || gh pr merge --squash "$PR"
+        run: gh pr merge --squash "$PR"

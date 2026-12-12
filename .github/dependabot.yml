@@ -1,5 +1,9 @@
-# Dependabot: controlla ogni settimana le dipendenze e apre PR di aggiornamento.
-# Gratuito per le repo GitHub; attivo appena questo file è sul branch di default.
+# Dependabot — default dello stack personale (skill /dependabot, ~/.claude/skills/dependabot).
+# Ogni lunedì mattina controlla le dipendenze e apre le PR: minor e patch raggruppati in una PR
+# per ecosistema, security update raggruppati in un'altra, i major una PR ciascuno. Minor e patch di librerie vengono mergiati dal workflow
+# .github/workflows/dependabot-auto-merge.yml quando i check sono verdi; major e immagini docker
+# ricevono l'etichetta needs-review per la review settimanale di Claude.
+# Rigenera con: python3 -I ~/.claude/skills/dependabot/scripts/dependabot_init.py --force
 version: 2
 updates:
   - package-ecosystem: "npm"
@@ -11,11 +15,66 @@ updates:
       timezone: "Europe/Rome"
     open-pull-requests-limit: 10
     groups:
-      # minor e patch raggruppati in una sola PR; i major restano PR separate
       minor-and-patch:
+        applies-to: version-updates
         update-types: ["minor", "patch"]
+      security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
     labels: ["dependencies"]
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "Europe/Rome"
+    open-pull-requests-limit: 10
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
+      security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
